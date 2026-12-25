@@ -1,0 +1,124 @@
+name: Build iOS IPA (Unsigned)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.4'
+          cache: true
+
+      - name: Install Dart dependencies
+        run: flutter pub get
+
+      - name: Analyze and test
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: Build iOS release (no codesign)
+        run: flutter build ios --release --no-codesign
+
+      - name: Package unsigned IPA
+        run: |
+          rm -rf Payload RemaCalendar-unsigned.ipa
+          mkdir -p Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          zip -r -y RemaCalendar-unsigned.ipa Payload
+          ls -lh RemaCalendar-unsigned.ipa
+
+      - name: Generate AltSource/BariStore apps.json
+        run: |
+          VERSION="1.0.${{ github.run_number }}"
+          TAG="v${VERSION}"
+          IPA_SIZE=$(stat -f%z RemaCalendar-unsigned.ipa)
+          BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          REPO="${{ github.repository }}"
+          VERSION="$VERSION" TAG="$TAG" IPA_SIZE="$IPA_SIZE" BUILD_DATE="$BUILD_DATE" REPO="$REPO" python3 - <<'PY'
+          import json, os
+
+          version = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          ipa_size = int(os.environ["IPA_SIZE"])
+          build_date = os.environ["BUILD_DATE"]
+          repo = os.environ["REPO"]
+
+          icon_url = f"https://raw.githubusercontent.com/{repo}/main/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png"
+          source_url = f"https://github.com/{repo}/releases/latest/download/apps.json"
+          download_url = f"https://github.com/{repo}/releases/download/{tag}/RemaCalendar-unsigned.ipa"
+
+          data = {
+              "name": "Rema 订阅日历",
+              "identifier": "com.rema.remaCalendar.source",
+              "subtitle": "开源订阅日历 iOS 自签源",
+              "iconURL": icon_url,
+              "sourceURL": source_url,
+              "apps": [
+                  {
+                      "name": "Rema 订阅",
+                      "bundleIdentifier": "com.rema.remaCalendar",
+                      "developerName": "zncznc",
+                      "subtitle": "螺旋装订月历 · 订阅续费追踪",
+                      "localizedDescription": "纯白极简订阅日历，复刻 Rema 卷轴翻页与底边融合弹卡动画，支持实时多币种汇率换算、买断软件记录与 JSON 一键导入备份。",
+                      "iconURL": icon_url,
+                      "tintColor": "111114",
+                      "category": "utilities",
+                      "versions": [
+                          {
+                              "version": version,
+                              "date": build_date,
+                              "localizedDescription": "GitHub Actions 自动构建的未签名 IPA，支持 BariStore / SideStore / AltStore 安装与更新。",
+                              "downloadURL": download_url,
+                              "size": ipa_size,
+                              "minOSVersion": "13.0",
+                          }
+                      ],
+                      "appPermissions": {
+                          "entitlements": [],
+                          "privacy": {},
+                      },
+                  }
+              ],
+              "news": [],
+          }
+
+          with open("apps.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+          print(json.dumps(data, ensure_ascii=False, indent=2))
+          PY
+
+      - name: Publish GitHub Release (IPA + apps.json)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="1.0.${{ github.run_number }}"
+          TAG="v${VERSION}"
+          gh release delete "$TAG" --yes 2>/dev/null || true
+          gh release create "$TAG" \
+            RemaCalendar-unsigned.ipa \
+            apps.json \
+            --latest \
+            --title "Rema Calendar $TAG" \
+            --notes "Unsigned iOS IPA & BariStore / AltSource feed (apps.json)."
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RemaCalendar-unsigned-ipa
+          path: RemaCalendar-unsigned.ipa
+          retention-days: 30
